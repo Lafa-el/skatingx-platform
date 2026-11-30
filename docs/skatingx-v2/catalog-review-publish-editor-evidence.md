@@ -10,9 +10,9 @@
 - 必验：`action ∈ {create, edit, import}`；`actor`、`operator`、`at` 均为非空字符串；`target.collection === "trainingCatalogObjects"`；`target.id === objectId`；`target.contentVersion` 与待审/待发布版本一致；`checksum` 与快照 `recomputeChecksum` 一致；`runId === INITIAL_IMPORT_RUN_ID`。
 - 原始证据留在该导入审计文档本身（`at` / `operator` / `runId` / `actor`），流程不另造编辑历史。
 
-## 未来编辑记录（尚未由本模块写入）
+## 编辑记录（`edit` 命令）
 
-导入之后的新编辑由**未来的 edit 命令**在与快照变更同一事务内写入，本模块只读：
+导入之后的新版本由 `editCatalogVersion`（CLI：`edit`）在同一事务内写入。事务只创建新快照和这条审计，不写父对象、不改旧快照。列入 `PRODUCTION_COMMANDS` 不等于获得生产执行授权。
 
 | 项 | 规则 |
 |---|---|
@@ -26,7 +26,8 @@
 固定两次 `get`，顺序不可变：
 
 1. 若 `edit-{objectId}--{contentVersion}` **存在**：以其为最后编辑者。记录无效则直接拒绝，**不回退**到导入审计。
-2. 否则：以导入审计为最后编辑者，且仅当其 `contentVersion` 与 checksum 仍匹配当前快照。快照已变但无对应编辑记录 → 拒绝。
+2. 快照带 `supersedesVersion` 时，编辑记录必须存在。缺失则拒绝，不读取导入审计充当该版本的最后编辑者。
+3. 否则：以导入审计为最后编辑者，且仅当其 `contentVersion` 与 checksum 仍匹配当前快照。
 
 Reviewer / publisher 不得等于该最后编辑者。
 

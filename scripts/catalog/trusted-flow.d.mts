@@ -59,6 +59,20 @@ export function importAuditId(objectId: string): string;
 
 export function editRecordId(objectId: string, contentVersion: string): string;
 
+export interface CatalogEditContent {
+  localeContent: object;
+  taxonomy: object;
+  refs: readonly { id: string; contentVersion: string }[];
+  legacyAttributes: object;
+  schemaVersion: number;
+}
+
+export function editCatalogVersion(
+  db: Firestore,
+  input: { objectId: string; actor: string; content: CatalogEditContent },
+  options?: FlowOptions,
+): Promise<{ contentVersion: string; idempotent: boolean }>;
+
 export function reviewCatalogVersion(
   db: Firestore,
   input: {
