@@ -31,9 +31,11 @@ await register(pathToFileURL(path.join(here, "typescript-loader.mjs")).href, { p
 
 const {
   contentChecksumPayload,
+  nextContentVersion,
   publishCatalogVersion,
   revokeCatalogApproval,
 } = await import("../../packages/training-catalog/src/catalog-object.ts");
+const { canonicalCatalogJson } = await import("../../packages/training-catalog/src/canonical-json.ts");
 const { checkPublishedBinding } = await import("../../packages/training-catalog/src/validate.ts");
 const { computeCatalogChecksum } = await import("../../packages/training-catalog/src/checksum.ts");
 const { CONDITIONAL_SAFETY_OBJECT_IDS, evaluateSafety } = await import("../../packages/training-catalog/src/safety-evaluate.ts");
@@ -184,13 +186,13 @@ export function importAuditId(objectId) {
   return `imp-${INITIAL_IMPORT_RUN_ID}-${objectId}`;
 }
 
-// A future edit command, not this module, writes this document in the same
-// transaction as the snapshot change. This module only reads it.
-// Required fields: action "create" or "edit"; non-empty actor and operator;
+// `edit` writes this document in the same transaction as the new snapshot.
+// Required fields: action "edit" (never "import"); non-empty actor and operator;
 // target { collection: trainingCatalogObjects, id, contentVersion };
 // checksum equal to recomputeChecksum of the new snapshot; at; and
 // supersedesAuditId naming the import audit or the previous edit audit.
-// It must not copy or imitate the import audit.
+// It must not copy or imitate the import audit. The parent and older snapshots
+// stay untouched. Being in PRODUCTION_COMMANDS does not authorize a production run.
 export function editRecordId(objectId, contentVersion) {
   return `edit-${objectId}--${contentVersion}`;
 }
@@ -209,12 +211,13 @@ function editorEvidence(data, label, objectId, contentVersion, snapshot) {
   return data.actor.trim();
 }
 
-// Last editor is two fixed gets, never a collection query.
+// Last editor is fixed gets, never a collection query.
 // 1. edit-{objectId}--{contentVersion}, when present, is the last editor.
 //    An invalid edit record rejects. It does not fall through to the import.
-// 2. Otherwise imp-${INITIAL_IMPORT_RUN_ID}-{objectId} is the last editor,
+// 2. A snapshot with supersedesVersion is an edited version. A missing edit
+//    record rejects. It does not fall through to the import audit.
+// 3. Otherwise imp-${INITIAL_IMPORT_RUN_ID}-{objectId} is the last editor,
 //    and only when its contentVersion and checksum still match this snapshot.
-//    A changed snapshot with no edit record is rejected.
 async function resolveLastEditor(get, objectId, contentVersion, snapshot) {
   const editSnap = await get(`${collectionPath(AUDIT)}/${editRecordId(objectId, contentVersion)}`);
   if (editSnap.exists) {
@@ -225,11 +228,166 @@ async function resolveLastEditor(get, objectId, contentVersion, snapshot) {
     }
     return editorEvidence(data, "edit audit", objectId, contentVersion, snapshot);
   }
+  if (snapshot.supersedesVersion !== undefined) throw new Error("edit audit does not exist");
   const importSnap = await get(`${collectionPath(AUDIT)}/${importAuditId(objectId)}`);
   if (!importSnap.exists) throw new Error("import audit does not exist");
   const data = importSnap.data();
   if (data?.runId !== INITIAL_IMPORT_RUN_ID) throw new Error("import audit runId does not match initial-20261115");
   return editorEvidence(data, "import audit", objectId, contentVersion, snapshot);
+}
+
+const EDIT_CONTENT_FIELDS = ["localeContent", "taxonomy", "refs", "legacyAttributes", "schemaVersion"];
+const MAX_VERSION_HOPS = 32;
+
+function catalogEditContent(content) {
+  if (content === null || typeof content !== "object" || Array.isArray(content)) {
+    throw new Error("content is required");
+  }
+  for (const key of Object.keys(content)) {
+    if (!EDIT_CONTENT_FIELDS.includes(key)) throw new Error(`content field ${key} is not part of an edit`);
+  }
+  for (const key of EDIT_CONTENT_FIELDS) {
+    if (!Object.prototype.hasOwnProperty.call(content, key)) throw new Error(`${key} is required`);
+  }
+  if (content.localeContent === null || typeof content.localeContent !== "object" || Array.isArray(content.localeContent)) {
+    throw new Error("localeContent is required");
+  }
+  if (content.taxonomy === null || typeof content.taxonomy !== "object" || Array.isArray(content.taxonomy)) {
+    throw new Error("taxonomy is required");
+  }
+  if (!Array.isArray(content.refs)) throw new Error("refs is required");
+  if (
+    content.legacyAttributes === null ||
+    typeof content.legacyAttributes !== "object" ||
+    Array.isArray(content.legacyAttributes)
+  ) {
+    throw new Error("legacyAttributes is required");
+  }
+  if (typeof content.schemaVersion !== "number" || !Number.isInteger(content.schemaVersion) || content.schemaVersion < 1) {
+    throw new Error("schemaVersion is required");
+  }
+  return {
+    localeContent: content.localeContent,
+    taxonomy: content.taxonomy,
+    refs: content.refs,
+    legacyAttributes: content.legacyAttributes,
+    schemaVersion: content.schemaVersion,
+  };
+}
+
+function contentIdentity(content) {
+  return canonicalCatalogJson({
+    localeContent: content.localeContent,
+    taxonomy: content.taxonomy,
+    refs: content.refs,
+    legacyAttributes: content.legacyAttributes,
+    schemaVersion: content.schemaVersion,
+  });
+}
+
+async function resolveEditTarget(get, objectId, parent) {
+  if (typeof parent.contentVersion !== "string" || parent.contentVersion.trim() === "") {
+    throw new Error("parent contentVersion is missing");
+  }
+  const parentVersion = parent.contentVersion;
+  let latest = parentVersion;
+  let latestSnap = await get(versionPath(objectId, latest));
+  if (!latestSnap.exists) throw new Error("snapshot does not exist");
+  for (let hop = 0; hop < MAX_VERSION_HOPS; hop += 1) {
+    const nextVersion = nextContentVersion(latest);
+    const nextSnap = await get(versionPath(objectId, nextVersion));
+    if (!nextSnap.exists) return { parentVersion, latest, latestSnap, nextVersion };
+    latest = nextVersion;
+    latestSnap = nextSnap;
+  }
+  throw new Error("contentVersion chain is too long");
+}
+
+async function supersedesAuditIdFor(get, objectId, previousVersion, parentVersion) {
+  const editId = editRecordId(objectId, previousVersion);
+  const editSnap = await get(`${collectionPath(AUDIT)}/${editId}`);
+  if (editSnap.exists) {
+    const data = editSnap.data();
+    if (data?.action === "import") throw new Error("edit audit must not reuse an import action");
+    if (data?.action !== "edit" && data?.action !== "create") {
+      throw new Error("previous edit audit action is not an editor action");
+    }
+    return editId;
+  }
+  if (previousVersion !== parentVersion) throw new Error("previous edit audit does not exist");
+  const importSnap = await get(`${collectionPath(AUDIT)}/${importAuditId(objectId)}`);
+  if (!importSnap.exists) throw new Error("import audit does not exist");
+  const data = importSnap.data();
+  if (data?.runId !== INITIAL_IMPORT_RUN_ID) throw new Error("import audit runId does not match initial-20261115");
+  return importAuditId(objectId);
+}
+
+async function assertExistingEditAudit(get, objectId, contentVersion, snapshot) {
+  const snap = await get(`${collectionPath(AUDIT)}/${editRecordId(objectId, contentVersion)}`);
+  if (!snap.exists) throw new Error("edit audit does not exist");
+  const data = snap.data();
+  if (data?.action !== "edit") throw new Error("edit audit must not reuse an import action");
+  if (typeof data?.supersedesAuditId !== "string" || data.supersedesAuditId.trim() === "") {
+    throw new Error("edit audit does not name the audit it supersedes");
+  }
+  if (data.checksum !== recomputeChecksum(snapshot)) throw new Error("edit audit checksum does not match content");
+}
+
+// Creates the next contentVersion. The transaction writes only the new snapshot
+// and its edit audit. The parent and every older snapshot are read, never written.
+// A repeat of the same content is a no-op. A different content starts the next version.
+export async function editCatalogVersion(db, input, options = {}) {
+  const operator = operatorForWrite(db, options, true);
+  const objectId = input?.objectId;
+  const actor = input?.actor;
+  const target = auditTarget(OBJECTS, typeof objectId === "string" ? objectId : "(missing)");
+  try {
+    const id = requireText(objectId, "objectId");
+    const editor = requireText(actor, "actor");
+    const content = catalogEditContent(input?.content);
+    return await db.runTransaction(async (tx) => {
+      const get = (docPath) => tx.get(db.doc(docPath));
+      const parentSnap = await get(objectPath(id));
+      if (!parentSnap.exists) throw new Error("parent does not exist");
+      const parent = parentSnap.data();
+      if (!parent) throw new Error("parent does not exist");
+      const found = await resolveEditTarget(get, id, parent);
+      const latest = found.latestSnap.data();
+      if (!latest) throw new Error("snapshot does not exist");
+      if (found.latest !== found.parentVersion && contentIdentity(latest) === contentIdentity(content)) {
+        await assertExistingEditAudit(get, id, found.latest, latest);
+        return { contentVersion: found.latest, idempotent: true };
+      }
+      const supersedesAuditId = await supersedesAuditIdFor(get, id, found.latest, found.parentVersion);
+      const snapshot = {
+        contentVersion: found.nextVersion,
+        status: "draft",
+        reviewStatus: "pending",
+        localeContent: content.localeContent,
+        taxonomy: content.taxonomy,
+        refs: content.refs,
+        legacyAttributes: content.legacyAttributes,
+        schemaVersion: content.schemaVersion,
+        supersedesVersion: found.latest,
+      };
+      snapshot.checksum = recomputeChecksum(snapshot);
+      tx.create(db.doc(versionPath(id, found.nextVersion)), snapshot);
+      tx.create(db.doc(`${collectionPath(AUDIT)}/${editRecordId(id, found.nextVersion)}`), {
+        action: "edit",
+        actor: editor,
+        operator,
+        at: nowIso(),
+        target: { collection: OBJECTS, id, contentVersion: found.nextVersion },
+        checksum: snapshot.checksum,
+        supersedesAuditId,
+        result: "ok",
+      });
+      return { contentVersion: found.nextVersion, idempotent: false };
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("refusing to run")) throw error;
+    await reject(db, "edit", actor, target, error, operator);
+  }
 }
 
 async function writeAudit(db, entry) {
@@ -1235,6 +1393,7 @@ export async function createSafetyPolicy(db, input, options = {}) {
 const FLOW_COMMANDS = new Set([
   "review",
   "publish",
+  "edit",
   "withdraw",
   "revoke",
   "link-review",
@@ -1254,6 +1413,7 @@ const FLOW_COMMANDS = new Set([
 const PRODUCTION_COMMANDS = new Set([
   "review",
   "publish",
+  "edit",
   "article-review",
   "article-publish",
   "policy-review",
@@ -1336,6 +1496,17 @@ async function dispatchFlow(db, command, input, options) {
     return reviewCatalogVersion(db, input, withEmulatorOperator(options));
   }
   if (command === "publish") return publishCatalogVersionFlow(db, input, withEmulatorOperator(options));
+  if (command === "edit") {
+    const file = requireText(input.file, "file");
+    let content;
+    try {
+      content = JSON.parse(readFileSync(file, "utf8"));
+    } catch (error) {
+      if (error instanceof SyntaxError) throw new Error("edit content file is not valid JSON", { cause: error });
+      throw error;
+    }
+    return editCatalogVersion(db, { ...input, content }, withEmulatorOperator(options));
+  }
   if (command === "withdraw") return withdrawCatalogVersion(db, input, options);
   if (command === "revoke") return revokeCatalogApprovalFlow(db, input, options);
   if (command === "link-review") {
