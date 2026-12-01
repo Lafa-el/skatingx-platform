@@ -12,7 +12,7 @@
 
 ## 编辑记录（`edit` 命令）
 
-导入之后的新版本由 `editCatalogVersion`（CLI：`edit`）在同一事务内写入。事务只创建新快照和这条审计，不写父对象、不改旧快照。列入 `PRODUCTION_COMMANDS` 不等于获得生产执行授权。
+导入之后的新版本由 `editCatalogVersion`（CLI：`edit`）在同一事务内写入。事务只创建新快照和这条审计，不写父对象、不改旧快照。列入 `PRODUCTION_COMMANDS` 不等于获得生产执行授权。生产身份按命令分开：`edit` 只允许 `catalog-edit-operator`（D-05）；`review`、`publish` 和 policy 命令只允许 `catalog-policy-operator`（D-03）。
 
 | 项 | 规则 |
 |---|---|

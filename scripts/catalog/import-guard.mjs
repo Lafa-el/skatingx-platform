@@ -34,6 +34,38 @@ export const ALLOWED_POLICY_PRODUCTION_SERVICE_ACCOUNTS = [
   "catalog-policy-operator@skatingx-prod.iam.gserviceaccount.com",
 ];
 
+// Edit is a different operator from policy review and publish. Do not add it to
+// ALLOWED_POLICY_PRODUCTION_SERVICE_ACCOUNTS.
+export const ALLOWED_EDIT_PRODUCTION_SERVICE_ACCOUNTS = [
+  "catalog-edit-operator@skatingx-prod.iam.gserviceaccount.com",
+];
+
+const POLICY_FLOW_COMMANDS = [
+  "review",
+  "publish",
+  "article-review",
+  "article-publish",
+  "policy-review",
+  "policy-create",
+  "policy-publish",
+  "policy-enable",
+  "policy-disable",
+  "policy-rollback",
+  "policy-status",
+];
+
+export const PRODUCTION_FLOW_SERVICE_ACCOUNTS = Object.fromEntries([
+  ["edit", ALLOWED_EDIT_PRODUCTION_SERVICE_ACCOUNTS],
+  ...POLICY_FLOW_COMMANDS.map((command) => [command, ALLOWED_POLICY_PRODUCTION_SERVICE_ACCOUNTS]),
+]);
+
+export function allowedProductionServiceAccounts(command) {
+  if (typeof command !== "string" || !Object.hasOwn(PRODUCTION_FLOW_SERVICE_ACCOUNTS, command)) {
+    throw new Error("refusing to run: command is not allowed with --target production");
+  }
+  return PRODUCTION_FLOW_SERVICE_ACCOUNTS[command];
+}
+
 export function parseImportArgs(argv) {
   const args = {
     mode: "initial",

@@ -180,6 +180,7 @@ describe("P3-16 gated policy create", () => {
     let opened = false;
     try {
       await expect(openProductionFlowDb(
+        "policy-create",
         "skatingx-prod",
         "skatingx-prod",
         async () => "skatingx-prod",

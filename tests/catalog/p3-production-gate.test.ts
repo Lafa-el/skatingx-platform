@@ -9,6 +9,9 @@ import { type Firestore, getFirestore } from "firebase-admin/firestore";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
+  ALLOWED_EDIT_PRODUCTION_SERVICE_ACCOUNTS,
+  ALLOWED_POLICY_PRODUCTION_SERVICE_ACCOUNTS,
+  allowedProductionServiceAccounts,
   assertExecutionTarget,
   identityFromAdcPayload,
   parseImportArgs,
@@ -185,16 +188,22 @@ describe("P3-8 production gate tightening", () => {
     for (const command of ["withdraw", "revoke", "link-review", "link-publish", "link-withdraw"]) {
       expect(() => assertProductionCommand(command)).toThrow(/is not allowed with --target production/);
     }
+    expect(allowedProductionServiceAccounts("edit")).toEqual(ALLOWED_EDIT_PRODUCTION_SERVICE_ACCOUNTS);
+    expect(allowedProductionServiceAccounts("edit")).not.toEqual(ALLOWED_POLICY_PRODUCTION_SERVICE_ACCOUNTS);
+    for (const command of ["review", "publish", "policy-create", "policy-status"]) {
+      expect(allowedProductionServiceAccounts(command)).toBe(ALLOWED_POLICY_PRODUCTION_SERVICE_ACCOUNTS);
+    }
+    expect(() => allowedProductionServiceAccounts("withdraw")).toThrow(/not allowed with --target production/);
   });
 
   it("refuses a production open when the project id is wrong", async () => {
-    await expect(openProductionFlowDb("demo-x", "demo-x", readLine)).rejects.toThrow(
+    await expect(openProductionFlowDb("review", "demo-x", "demo-x", readLine)).rejects.toThrow(
       /production project id must be skatingx-prod/,
     );
   });
 
   it("refuses a production open when confirm does not match the project", async () => {
-    await expect(openProductionFlowDb("skatingx-prod", "demo-x", readLine)).rejects.toThrow(
+    await expect(openProductionFlowDb("review", "skatingx-prod", "demo-x", readLine)).rejects.toThrow(
       /--confirm must equal the production project id/,
     );
   });
@@ -207,7 +216,7 @@ describe("P3-8 production gate tightening", () => {
     // so this test has to clear it to reach the ADC refusal.
     delete process.env.FIRESTORE_EMULATOR_HOST;
     try {
-      await expect(openProductionFlowDb("skatingx-prod", "skatingx-prod", readLine)).rejects.toThrow(
+      await expect(openProductionFlowDb("review", "skatingx-prod", "skatingx-prod", readLine)).rejects.toThrow(
         /GOOGLE_APPLICATION_CREDENTIALS is not set/,
       );
     } finally {
@@ -312,6 +321,7 @@ describe("P3-14 production execution context", () => {
     let opened = false;
     try {
       const { executionContext } = await openProductionFlowDb(
+        "article-review",
         "skatingx-prod",
         "skatingx-prod",
         async () => "skatingx-prod",
@@ -365,6 +375,7 @@ describe("P3-14 production execution context", () => {
     const firestore = { doc: () => ({ path: "doc" }) } as unknown as Firestore;
     try {
       const opened = await openProductionFlowDb(
+        "review",
         "skatingx-prod",
         "skatingx-prod",
         async () => "skatingx-prod",
@@ -405,6 +416,7 @@ describe("P3-14 production execution context", () => {
       for (const entered of ["IMPORT", "wrong", "", "Skatingx-Prod", undefined]) {
         let opened = false;
         await expect(openProductionFlowDb(
+          "review",
           "skatingx-prod",
           "skatingx-prod",
           async () => entered,
@@ -438,6 +450,7 @@ describe("P3-14 production execution context", () => {
     let opened = false;
     try {
       await expect(openProductionFlowDb(
+        "policy-create",
         "skatingx-prod",
         "skatingx-prod",
         async () => "skatingx-prod",

@@ -5,7 +5,9 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import {
+  ALLOWED_EDIT_PRODUCTION_SERVICE_ACCOUNTS,
   ALLOWED_POLICY_PRODUCTION_SERVICE_ACCOUNTS,
+  allowedProductionServiceAccounts,
   ALLOWED_PRODUCTION_SERVICE_ACCOUNTS,
   FIRESTORE_USERS_COLLECTION,
   RACE_RESULT_PATH,
@@ -77,8 +79,14 @@ describe("catalog import target guards", () => {
   it("splits the production allowlist by purpose", () => {
     const importer = "catalog-importer@skatingx-prod.iam.gserviceaccount.com";
     const policyOperator = "catalog-policy-operator@skatingx-prod.iam.gserviceaccount.com";
+    const editOperator = "catalog-edit-operator@skatingx-prod.iam.gserviceaccount.com";
     expect(ALLOWED_PRODUCTION_SERVICE_ACCOUNTS).toEqual([importer]);
     expect(ALLOWED_POLICY_PRODUCTION_SERVICE_ACCOUNTS).toEqual([policyOperator]);
+    expect(ALLOWED_EDIT_PRODUCTION_SERVICE_ACCOUNTS).toEqual([editOperator]);
+    expect(ALLOWED_POLICY_PRODUCTION_SERVICE_ACCOUNTS).not.toContain(editOperator);
+    expect(allowedProductionServiceAccounts("edit")).toEqual([editOperator]);
+    expect(allowedProductionServiceAccounts("review")).toBe(ALLOWED_POLICY_PRODUCTION_SERVICE_ACCOUNTS);
+    expect(() => allowedProductionServiceAccounts("withdraw")).toThrow(/not allowed with --target production/);
     const credential = (clientEmail: string) => ({
       type: "service_account",
       clientEmail,
