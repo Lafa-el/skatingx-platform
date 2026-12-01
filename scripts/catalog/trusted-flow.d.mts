@@ -32,6 +32,7 @@ export interface ProductionExecutionContext {
 }
 
 export function openProductionFlowDb(
+  command: string,
   project: string | undefined,
   confirm: string | undefined,
   readLine?: () => Promise<unknown>,

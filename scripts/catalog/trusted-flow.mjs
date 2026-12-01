@@ -16,7 +16,7 @@ import { initializeApp } from "firebase-admin/app";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 
 import {
-  ALLOWED_POLICY_PRODUCTION_SERVICE_ACCOUNTS,
+  allowedProductionServiceAccounts,
   EXPECTED_DATABASE_ID,
   PRODUCTION_PROJECT_ID,
   assertExecutionTarget,
@@ -1541,7 +1541,8 @@ async function dispatchFlow(db, command, input, options) {
   throw new Error(FLOW_USAGE);
 }
 
-export async function openProductionFlowDb(project, confirm, readLine = readPolicyOpsConfirmation, dependencies = {}) {
+export async function openProductionFlowDb(command, project, confirm, readLine = readPolicyOpsConfirmation, dependencies = {}) {
+  const allowedEmails = allowedProductionServiceAccounts(command);
   assertExecutionTarget({
     target: "production",
     projectId: project,
@@ -1561,7 +1562,7 @@ export async function openProductionFlowDb(project, confirm, readLine = readPoli
   assertServiceAccountIdentity({
     credential: identity,
     projectId: PRODUCTION_PROJECT_ID,
-    allowedEmails: ALLOWED_POLICY_PRODUCTION_SERVICE_ACCOUNTS,
+    allowedEmails,
   });
   await confirmPolicyOpsProject(PRODUCTION_PROJECT_ID, readLine);
   const db = await productionFirestore(await openProductionFirestore(adcFile));
@@ -1593,7 +1594,7 @@ async function main() {
   const input = flowInput(args);
   if (flowTarget === "production") {
     assertProductionCommand(command);
-    const { db, executionContext } = await openProductionFlowDb(args.project, args.confirm);
+    const { db, executionContext } = await openProductionFlowDb(command, args.project, args.confirm);
     await dispatchFlow(db, command, input, { target: "production", executionContext });
     return;
   }

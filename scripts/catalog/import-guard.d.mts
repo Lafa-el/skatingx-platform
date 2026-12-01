@@ -6,6 +6,10 @@ export const VIDEO_METADATA_PATH: string;
 export const RACE_VIDEO_PATH: string;
 export const ALLOWED_PRODUCTION_SERVICE_ACCOUNTS: readonly string[];
 export const ALLOWED_POLICY_PRODUCTION_SERVICE_ACCOUNTS: readonly string[];
+export const ALLOWED_EDIT_PRODUCTION_SERVICE_ACCOUNTS: readonly string[];
+export const PRODUCTION_FLOW_SERVICE_ACCOUNTS: Readonly<Record<string, readonly string[]>>;
+
+export function allowedProductionServiceAccounts(command: string): readonly string[];
 
 export interface ImportArgs {
   mode: "initial" | "resume";

@@ -391,6 +391,7 @@ describe("catalog production review and publish", () => {
     process.env.GOOGLE_APPLICATION_CREDENTIALS = "/tmp/catalog-review-not-read.json";
     try {
       const { executionContext } = await openProductionFlowDb(
+        "review",
         "skatingx-prod",
         "skatingx-prod",
         async () => "skatingx-prod",
