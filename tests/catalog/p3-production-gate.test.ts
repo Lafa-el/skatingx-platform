@@ -279,7 +279,7 @@ describe("P3-14 production execution context", () => {
       expectedContentSha256: "abc",
     }, {
       target: "production",
-      executionContext: { operator: "attacker@example.com" },
+      executionContext: { operator: "attacker@example.com", command: "article-review" },
     })).rejects.toThrow(/production execution context is required/);
     await untouched(PROBE);
 
@@ -289,7 +289,7 @@ describe("P3-14 production execution context", () => {
       reason: "enable",
     }, {
       target: "production",
-      executionContext: { operator: "attacker@example.com" },
+      executionContext: { operator: "attacker@example.com", command: "article-review" },
     })).rejects.toThrow(/production execution context is required/);
     expect((await db.collection(AUDIT).where("target.id", "==", POINTER_PROBE).get()).size).toBe(0);
   });

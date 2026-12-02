@@ -29,6 +29,7 @@ export function readPolicyDocument(
 
 export interface ProductionExecutionContext {
   readonly operator: string;
+  readonly command: string;
 }
 
 export function openProductionFlowDb(
