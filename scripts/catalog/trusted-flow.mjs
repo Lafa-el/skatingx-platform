@@ -337,7 +337,7 @@ async function assertExistingEditAudit(get, objectId, contentVersion, snapshot) 
 // and its edit audit. The parent and every older snapshot are read, never written.
 // A repeat of the same content is a no-op. A different content starts the next version.
 export async function editCatalogVersion(db, input, options = {}) {
-  const operator = operatorForWrite(db, options, true);
+  const operator = operatorForWrite(db, options, true, "edit");
   const objectId = input?.objectId;
   const actor = input?.actor;
   const target = auditTarget(OBJECTS, typeof objectId === "string" ? objectId : "(missing)");
@@ -431,7 +431,7 @@ function auditTarget(collection, id, contentVersion) {
 }
 
 export async function reviewCatalogVersion(db, input, options = {}) {
-  const operator = operatorForWrite(db, options, true);
+  const operator = operatorForWrite(db, options, true, "review");
   const objectId = input.objectId;
   const contentVersion = input.contentVersion;
   const target = auditTarget(OBJECTS, objectId, contentVersion);
@@ -649,7 +649,7 @@ async function validatePublish(db, input) {
 }
 
 export async function publishCatalogVersionFlow(db, input, options = {}) {
-  const operator = operatorForWrite(db, options, true);
+  const operator = operatorForWrite(db, options, true, "publish");
   const actor = requireText(input.reviewer, "reviewer");
   const objectId = requireText(input.objectId, "objectId");
   const contentVersion = requireText(input.contentVersion, "contentVersion");
@@ -870,7 +870,7 @@ export async function reviewCatalogLink(db, input, options = {}) {
 }
 
 export async function reviewKnowledgeArticle(db, input, options = {}) {
-  const operator = operatorForWrite(db, options, false);
+  const operator = operatorForWrite(db, options, false, "article-review");
   const expectedContentSha256 = requireText(input.expectedContentSha256, "expectedContentSha256");
   await reviewRecord(
     db,
@@ -890,7 +890,7 @@ export function policyDocId(policyId, policyVersion) {
 }
 
 export async function reviewSafetyPolicy(db, input, options = {}) {
-  const operator = operatorForWrite(db, options, false);
+  const operator = operatorForWrite(db, options, false, "policy-review");
   const policyId = requireText(input.policyId, "policyId");
   const policyVersion = requireText(input.policyVersion, "policyVersion");
   const expectedContentSha256 = requireText(input.expectedContentSha256, "expectedContentSha256");
@@ -953,7 +953,7 @@ async function publishReviewedDraft(db, collectionName, id, actor, action, missi
 }
 
 export async function publishKnowledgeArticle(db, input, options = {}) {
-  const operator = operatorForWrite(db, options, false);
+  const operator = operatorForWrite(db, options, false, "article-publish");
   const actor = requireText(input.actor, "actor");
   const articleId = requireText(input.articleId, "articleId");
   await publishReviewedDraft(
@@ -970,7 +970,7 @@ export async function publishKnowledgeArticle(db, input, options = {}) {
 }
 
 export async function publishSafetyPolicy(db, input, options = {}) {
-  const operator = operatorForWrite(db, options, false);
+  const operator = operatorForWrite(db, options, false, "policy-publish");
   const actor = requireText(input.actor, "actor");
   const policyId = requireText(input.policyId, "policyId");
   const policyVersion = requireText(input.policyVersion, "policyVersion");
@@ -1107,8 +1107,20 @@ function requireOperator(options) {
 // Not exported. A caller cannot mint this brand, and copying the object drops it.
 const PRODUCTION_CONTEXT = Symbol("skatingx.policyOpsExecutionContext");
 
-function issueProductionExecutionContext(operator) {
-  const context = { operator };
+function issueProductionExecutionContext(operator, command) {
+  const context = {};
+  Object.defineProperty(context, "operator", {
+    value: operator,
+    enumerable: true,
+    writable: false,
+    configurable: false,
+  });
+  Object.defineProperty(context, "command", {
+    value: command,
+    enumerable: true,
+    writable: false,
+    configurable: false,
+  });
   Object.defineProperty(context, PRODUCTION_CONTEXT, {
     value: true,
     enumerable: false,
@@ -1123,17 +1135,27 @@ function productionOperator(context) {
     !context ||
     context[PRODUCTION_CONTEXT] !== true ||
     typeof context.operator !== "string" ||
-    context.operator.trim() === ""
+    context.operator.trim() === "" ||
+    typeof context.command !== "string" ||
+    context.command.trim() === "" ||
+    !PRODUCTION_COMMANDS.has(context.command)
   ) {
     throw new Error("refusing to run: production execution context is required");
   }
   return context.operator.trim();
 }
 
-// Production ignores options.operator. The gate-issued context is the only operator.
-function operatorForWrite(db, options, required) {
+// Production ignores options.operator. The gate-issued context is the only operator,
+// and it can be used only for the command it was issued for.
+function operatorForWrite(db, options, required, expectedCommand) {
   if (options.target === "production") {
     const operator = productionOperator(options.executionContext);
+    const issued = options.executionContext.command;
+    if (issued !== expectedCommand) {
+      throw new Error(
+        `refusing to run: production execution context was issued for command "${issued}" but command "${expectedCommand}" was requested`,
+      );
+    }
     assertFlowProject(db, "production");
     return operator;
   }
@@ -1215,7 +1237,7 @@ async function rejectPointer(db, action, operator, policyId, error) {
 }
 
 export async function enablePolicyPointer(db, input, options = {}) {
-  const operator = operatorForWrite(db, options, true);
+  const operator = operatorForWrite(db, options, true, "policy-enable");
   const policyId = requireText(input.policyId, "policyId");
   const policyVersion = requireText(input.policyVersion, "policyVersion");
   const reason = requireText(input.reason, "reason");
@@ -1248,7 +1270,7 @@ export async function enablePolicyPointer(db, input, options = {}) {
 }
 
 export async function disablePolicyPointer(db, input, options = {}) {
-  const operator = operatorForWrite(db, options, true);
+  const operator = operatorForWrite(db, options, true, "policy-disable");
   const policyId = requireText(input.policyId, "policyId");
   const reason = requireText(input.reason, "reason");
   try {
@@ -1282,7 +1304,7 @@ export async function disablePolicyPointer(db, input, options = {}) {
 }
 
 export async function rollbackPolicyPointer(db, input, options = {}) {
-  const operator = operatorForWrite(db, options, true);
+  const operator = operatorForWrite(db, options, true, "policy-rollback");
   const policyId = requireText(input.policyId, "policyId");
   const reason = requireText(input.reason, "reason");
   const expectedRevision = requireInteger(input.expectedRevision, "expectedRevision");
@@ -1361,7 +1383,7 @@ function readPinnedPolicyContent(policyId, policyVersion) {
 }
 
 export async function createSafetyPolicy(db, input, options = {}) {
-  const operator = operatorForWrite(db, options, false);
+  const operator = operatorForWrite(db, options, false, "policy-create");
   const policyId = requireText(input.policyId, "policyId");
   const policyVersion = requireText(input.policyVersion, "policyVersion");
   const actor = requireText(input.actor, "actor");
@@ -1566,7 +1588,7 @@ export async function openProductionFlowDb(command, project, confirm, readLine =
   });
   await confirmPolicyOpsProject(PRODUCTION_PROJECT_ID, readLine);
   const db = await productionFirestore(await openProductionFirestore(adcFile));
-  const executionContext = issueProductionExecutionContext(identity.clientEmail);
+  const executionContext = issueProductionExecutionContext(identity.clientEmail, command);
   return { db, operator: identity.clientEmail, executionContext };
 }
 

@@ -17,6 +17,7 @@ import {
   importAuditId,
   INITIAL_IMPORT_RUN_ID,
   openProductionFlowDb,
+  publishCatalogVersionFlow,
   reviewCatalogVersion,
 } from "../../scripts/catalog/trusted-flow.mjs";
 
@@ -199,6 +200,7 @@ describe("production catalog commands use separate service accounts", () => {
         productionFirestore: async () => db,
       });
       expect(editGate.operator).toBe(EDIT_OPERATOR);
+      expect(editGate.executionContext.command).toBe("edit");
       const revised = content("25–45 min");
       const created = await editCatalogVersion(db, {
         objectId: id,
@@ -223,6 +225,7 @@ describe("production catalog commands use separate service accounts", () => {
         openProductionFirestore: async () => ({ name: "app" }),
         productionFirestore: async () => db,
       });
+      expect(reviewGate.executionContext.command).toBe("review");
       await reviewCatalogVersion(db, {
         objectId: id,
         contentVersion: "v1",
@@ -252,6 +255,87 @@ describe("production catalog commands use separate service accounts", () => {
       if (savedHost === undefined) delete process.env.FIRESTORE_EMULATOR_HOST;
       else process.env.FIRESTORE_EMULATOR_HOST = savedHost;
     }
+  });
+
+  async function issueContext(command: string, email: string) {
+    const savedHost = process.env.FIRESTORE_EMULATOR_HOST;
+    const savedAdc = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+    delete process.env.FIRESTORE_EMULATOR_HOST;
+    process.env.GOOGLE_APPLICATION_CREDENTIALS = "/tmp/catalog-command-identity.json";
+    try {
+      const opened = await openProductionFlowDb(
+        command,
+        PROD_PROJECT,
+        PROD_PROJECT,
+        async () => PROD_PROJECT,
+        {
+          bindVerifiedAdc: () => ({
+            type: "impersonated_service_account",
+            delegates: [],
+            source_credentials: SOURCE,
+            service_account_impersonation_url: impersonationUrl(email),
+          }),
+          openProductionFirestore: async () => ({ name: "app" }),
+          productionFirestore: async () => db,
+        },
+      );
+      expect(opened.operator).toBe(email);
+      expect(opened.executionContext.command).toBe(command);
+      return opened.executionContext;
+    } finally {
+      if (savedAdc === undefined) delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
+      else process.env.GOOGLE_APPLICATION_CREDENTIALS = savedAdc;
+      if (savedHost === undefined) delete process.env.FIRESTORE_EMULATOR_HOST;
+      else process.env.FIRESTORE_EMULATOR_HOST = savedHost;
+    }
+  }
+
+  it("rejects an edit that reuses a review or policy-create context", async () => {
+    for (const command of ["review", "policy-create"]) {
+      const executionContext = await issueContext(command, POLICY_OPERATOR);
+      await expect(editCatalogVersion(db, {
+        objectId: id,
+        actor: "catalog-editor",
+        content: content("25–45 min"),
+      }, { target: "production", executionContext })).rejects.toThrow(
+        new RegExp(`issued for command "${command}" but command "edit" was requested`),
+      );
+      await unchanged();
+    }
+  });
+
+  it("rejects review and publish that reuse an edit context", async () => {
+    const executionContext = await issueContext("edit", EDIT_OPERATOR);
+    const version = (await db.doc(`${OBJECTS}/${id}/versions/v1`).get()).data() ?? {};
+    await expect(reviewCatalogVersion(db, {
+      objectId: id,
+      contentVersion: "v1",
+      reviewer: "reviewer-1",
+      decision: "approved",
+      expectedContentSha256: contentHash(version),
+    }, { target: "production", executionContext })).rejects.toThrow(
+      /issued for command "edit" but command "review" was requested/,
+    );
+    await expect(publishCatalogVersionFlow(db, {
+      objectId: id,
+      contentVersion: "v1",
+      reviewer: "publisher-1",
+    }, { target: "production", executionContext })).rejects.toThrow(
+      /issued for command "edit" but command "publish" was requested/,
+    );
+    await unchanged();
+  });
+
+  it("rejects publish that reuses a review context for the same operator", async () => {
+    const executionContext = await issueContext("review", POLICY_OPERATOR);
+    await expect(publishCatalogVersionFlow(db, {
+      objectId: id,
+      contentVersion: "v1",
+      reviewer: "publisher-1",
+    }, { target: "production", executionContext })).rejects.toThrow(
+      /issued for command "review" but command "publish" was requested/,
+    );
+    await unchanged();
   });
 
   it("refuses editCatalogVersion on production without a gate context and writes nothing", async () => {
